@@ -17,7 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parent
 DATA = ROOT / "data"
 DATA.mkdir(exist_ok=True)
 UA = {"User-Agent": "Mozilla/5.0 (academic research; contact: see repository README)", "Accept": "application/json, */*"}
-MAX_NEW_PER_RUN = int(os.environ.get("MAX_NEW_PER_RUN", "400"))   # a cap so one run never takes hours
+MAX_NEW_PER_RUN = int(os.environ.get("MAX_NEW_PER_RUN", "400"))
+# Your tracker's published data: it lists the World Bank trust-fund projects financed by European donors
+TRACKER_DATA = "https://camilopallasco-arch.github.io/EU-WAEMU-PFI-TRACKER/tracker.json"
+EU_WBTF_PROJECTS = set()   # filled at the start of each run   # a cap so one run never takes hours
 PAUSE = 1.0                                                          # seconds between downloads: be polite to the sites
 
 
@@ -95,9 +98,81 @@ def cote_divoire_portal():
     return out
 
 
+WB_COUNTRIES = {"BJ": "Benin", "BF": "Burkina Faso", "CI": "Cote d'Ivoire", "GW": "Guinea-Bissau", "ML": "Mali", "NE": "Niger",
+                "SN": "Senegal", "TG": "Togo", "CM": "Cameroon", "CF": "Central African Republic", "TD": "Chad",
+                "CG": "Congo, Republic of", "GA": "Gabon", "GQ": "Equatorial Guinea"}
+
+
+def world_bank_awards():
+    """World Bank contract awards in the 14 countries (World Bank loans, credits and trust funds).
+    Each award names the winner(s) and their country, so European firms are identified by nationality, not by name."""
+    import html as _h
+    out = []
+    api = "https://search.worldbank.org/api/v2/procnotices"
+    for cc, name in WB_COUNTRIES.items():
+        offset, expected = 0, None
+        while True:
+            q = urllib.parse.urlencode({"format": "json", "rows": 500, "os": offset, "project_ctry_name_exact": name,
+                                        "notice_type_exact": "Contract Award", "srt": "noticedate", "order": "desc"})
+            for attempt in range(4):                          # the service sometimes answers a page with nothing: wait and retry
+                d = json.loads(get(f"{api}?{q}"))
+                docs = d.get("procnotices") or []
+                if expected is None:
+                    expected = int(d.get("total") or 0)
+                if docs or offset >= expected:
+                    break
+                time.sleep(3 * (attempt + 1))
+            if not docs:
+                if offset < expected:
+                    print(f"!! World Bank {name}: stopped at {offset} of {expected} awards (service returned nothing); the rest is read next run")
+                break
+            for r in docs:
+                t = _h.unescape(re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", r.get("notice_text") or "")))
+                m_aw = re.search(r"Awarded (?:Bidder|Firm|Consultant)\(s\)\s*:", t)
+                awarded = re.split(r"(?:Evaluated|Rejected|Other|Non.?Responsive) (?:Bidder|Firm|Consultant)", t[m_aw.end():])[0] if m_aw else ""
+                firms = []
+                for raw in re.findall(r"([^()]{2,160}?)\s*\(\d{3,}\)", awarded):     # each winner is written "NAME (registration number)"
+                    firm = re.split(r"Signed Contract price|Bid Price at Opening|Evaluated Bid Price|Country:\s*[A-Za-z' ,.-]+?(?=\s[A-Z]{3}\s|\s|$)|"
+                                    r"\b[A-Z]{3}\s*[\d,.]{3,}|T[ée]l\s*:|Tel\s*:|E-?mail|Courriel|Adresse|Address", raw)[-1]
+                    firm = re.sub(r"^[\s;:,.\-+0-9]+", "", firm).strip(" ;:,.-")
+                    firm = re.split(r"Beneficial Ownership", firm)[0].strip(" ;:,.-")
+                    if len(firm) >= 2 and not re.search(r"Date:|\bName\b|Nationa", firm):   # drop table headings read as names
+                        firms.append(firm)
+                nats = re.findall(r"Country:\s*([A-Za-z ,.'\-]+?)\s+(?:Bid Price|Signed|Evaluated|Duration|Read Out|Final|Technical|Score|$)", awarded)
+                nats = [re.split(r"\s(?:Evaluation|Evaluat|Read Out|Final|Technical|Scores?)\b", n)[0] for n in nats]
+                price = re.search(r"Signed Contract price\s+([A-Z]{3})\s*([\d,.]+)", awarded)
+                loan = re.search(r"Loan/Credit/TF Info:\s*(.+?)\s+Bid/Contract Reference", t)
+                ref = re.search(r"Bid/Contract Reference No:\s*(\S+)", t)
+                try:
+                    date = datetime.datetime.strptime(r.get("noticedate", ""), "%d-%b-%Y").date().isoformat()
+                except ValueError:
+                    date = r.get("noticedate", "")
+                out.append({"id": f"WB-{r.get('id')}", "country": cc, "published": date, "awarded": date,
+                            "reference": ref.group(1) if ref else (r.get("bid_reference_no") or ""),
+                            "authority": f"World Bank project {r.get('project_id', '')}: {r.get('project_name', '')}"[:200],
+                            "subject": (r.get("bid_description") or "")[:300],
+                            "winner": "; ".join(dict.fromkeys(f for f in firms if f))[:300],
+                            "winner_nationality": "; ".join(dict.fromkeys(n.strip() for n in nats))[:200],
+                            "financing": "World Bank: " + (loan.group(1) if loan else ""),
+                            "amount": re.sub(r"[^\d]", "", price.group(2).split(".")[0]) if price else "",
+                            "currency": price.group(1) if price else "",
+                            "pdf_url": "", "source_page": f"https://projects.worldbank.org/en/projects-operations/procurement-detail/{r.get('id')}"})
+            if not docs and offset < int(d.get("total", 0)):        # the service sometimes returns an empty page early: retry once
+                time.sleep(5)
+                d = json.loads(get(f"{api}?{q}"))
+                docs = d.get("procnotices") or []
+                if docs:
+                    continue
+            offset += len(docs)
+            if not docs or offset >= int(d.get("total", 0)):
+                break
+    return out
+
+
 ADAPTERS = {
     "BJ": benin_portal,
     "CI": cote_divoire_portal,
+    "WB": world_bank_awards,  # all 14 countries; each row keeps its own country code
     # "SN": senegal_portal,   # Senegal: its procurement portal (marchespublics.sn) was down when this was written (Nov 2026);
     #                         # an adapter will be added once it is back online.
 }
@@ -157,7 +232,9 @@ EU_FIRMS = [
     r"\bEgis\b", r"Artelia", r"\bSetec\b", r"\bBRL\b", r"Strabag", r"\bSpie\b", r"Bollor[ée]", r"Sagemcom", r"Elecnor", r"Sener",
     r"Cegelec", r"Clemessy", r"Socofran", r"\bDEME\b", r"Tractebel", r"Haskoning", r"Arcadis",
 ]
-EU_NATIONALITY = r"\b(?:fran[cç]aise?|allemande?|belge|espagnole?|italienne?|portugaise?|n[ée]erlandaise?|danoise?|su[ée]doise?|luxembourgeoise?|autrichienne?|finlandaise?)\b"
+EU_NATIONALITY = (r"\b(?:fran[cç]aise?|allemande?|belge|espagnole?|italienne?|portugaise?|n[ée]erlandaise?|danoise?|su[ée]doise?|luxembourgeoise?|autrichienne?|finlandaise?"
+                  r"|France|Germany|Belgium|Spain|Italy|Portugal|Netherlands|Denmark|Sweden|Luxembourg|Austria|Finland|Ireland|Greece|Poland"
+                  r"|Czech Republic|Czechia|Slovakia|Hungary|Romania|Bulgaria|Croatia|Slovenia|Estonia|Latvia|Lithuania|Cyprus|Malta)\b")
 
 
 def _find(rx, text):
@@ -167,9 +244,27 @@ def _find(rx, text):
     return m.group(0) if m else ""
 
 
+def load_eu_trust_funds():
+    """Project numbers (P123456) of the World Bank trust funds your tracker counts as European money."""
+    try:
+        t = json.loads(get(TRACKER_DATA, 120))
+        ids = {m.group(0) for x in t.get("investments", []) if x.get("institution_id") == "wbtf"
+               for m in [re.search(r"P\d{6}", x.get("investment_id", ""))] if m}
+        print(f"{len(ids)} EU-financed World Bank trust-fund projects read from the tracker")
+        return ids
+    except Exception as e:
+        print(f"!! could not read the tracker's trust-fund list ({e}); World Bank awards will not be matched this run")
+        return set()
+
+
 def flags(n):
     financing = f"{n['financing']} {n['loan_agreement']}"
     out = []
+    # a World Bank award paid from a trust fund that the tracker counts as European money
+    proj = re.search(r"P\d{6}", n.get("authority", "")) if n.get("id", "").startswith("WB-") else None
+    if proj and proj.group(0) in EU_WBTF_PROJECTS and re.search(r"\bTF", n.get("financing", "")):
+        mixed = re.search(r"\b(?:IDA|IBRD)\b", n["financing"])
+        out.append(f"European financier: EU-financed World Bank trust fund ({proj.group(0)}){', shared with a World Bank credit' if mixed else ''}")
     for rx in EU_FINANCIERS:
         hit = _find(rx, financing)
         if hit:
@@ -190,6 +285,7 @@ IMPLAUSIBLE = 500e9   # an amount above 500 billion FCFA (about EUR 760m) for on
 
 
 def main():
+    EU_WBTF_PROJECTS.update(load_eu_trust_funds())
     state_path = DATA / "processed.json"
     done = json.load(open(state_path)) if state_path.exists() else {}
     new_count = 0
@@ -240,15 +336,23 @@ def main():
             w.writeheader()
             w.writerows(sorted(rows.values(), key=lambda r: r["published"], reverse=True))
         json.dump(done, open(state_path, "w"), indent=0)
-    # one review file across all countries: only the notices flagged as European
-    review = []
+    # two files across all countries:
+    #   relevant_for_review.csv     contracts paid with European public money (a European financier, or an EU-financed trust fund)
+    #   context_european_firms.csv  contracts won by European firms but paid by others (national budgets, World Bank credits)
+    money, context = [], []
     for p in sorted(DATA.glob("*_all_notices.csv")):
-        review += [r for r in csv.DictReader(open(p, encoding="utf-8")) if r["flags"]]
-    with open(DATA / "relevant_for_review.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        w.writeheader()
-        w.writerows(sorted(review, key=lambda r: r["published"], reverse=True))
-    print(f"done: {new_count} new notices read; {len(review)} flagged for review in data/relevant_for_review.csv")
+        for r in csv.DictReader(open(p, encoding="utf-8")):
+            if "European financier" in r["flags"]:
+                money.append(r)
+            elif r["flags"]:
+                context.append(r)
+    for name, rows_out in (("relevant_for_review.csv", money), ("context_european_firms.csv", context)):
+        with open(DATA / name, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=FIELDS)
+            w.writeheader()
+            w.writerows(sorted(rows_out, key=lambda r: r["published"], reverse=True))
+    print(f"done: {new_count} new notices read; {len(money)} paid with European public money (relevant_for_review.csv); "
+          f"{len(context)} won by European firms but paid by others (context_european_firms.csv)")
 
 
 if __name__ == "__main__":
