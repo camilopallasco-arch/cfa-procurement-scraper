@@ -147,6 +147,9 @@ EU_FINANCIERS = [
     r"\bEnabel\b", r"\bLuxDev\b", r"\bProparco\b", r"\bDEG\b", r"\bFMO\b", r"\bBIO\b", r"\bAECID\b", r"\bAICS\b",
     r"Coop[ée]ration (?:allemande|belge|fran[cç]aise|n[ée]erlandaise|danoise|su[ée]doise|luxembourgeoise|italienne|espagnole)",
     r"Royaume des Pays-Bas", r"Ambassade (?:de France|d.Allemagne|des Pays-Bas|de Belgique|du Danemark)", r"Expertise France",
+    # an EU member state named in the financing or loan line (for example "Don du Pays-Bas"): a bilateral European donor
+    r"Pays.Bas", r"\bFrance\b", r"Allemagne", r"Belgique", r"Danemark", r"Su[èe]de", r"Luxembourg", r"Espagne", r"Italie",
+    r"Autriche", r"Finlande", r"Irlande", r"Portugal", r"Tch[èe]quie", r"Pologne", r"Hongrie",
 ]
 EU_FIRMS = [
     r"Eiffage", r"Sogea", r"Satom", r"\bColas\b", r"Razel", r"Bouygues", r"Vinci", r"Vergnet", r"\bSuez\b", r"Veolia", r"Degr[ée]mont",
@@ -228,6 +231,10 @@ def main():
                 print(f"   read {n['id']}: {n['subject'][:60]} | financing: {n['financing'][:40]} | {n['flags'] or '-'}", flush=True)
             elif n["flags"]:
                 print(f"   flagged {n['id']}: {n['subject'][:60]} | {n['flags']}", flush=True)
+        for r in rows.values():                      # re-check notices read earlier with the current rules
+            for k in FIELDS:
+                r.setdefault(k, "")
+            r["flags"] = " | ".join(flags(r))
         with open(out_path, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
