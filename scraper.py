@@ -257,6 +257,26 @@ def load_eu_trust_funds():
         return set()
 
 
+def paid_by(n, fl):
+    """Who pays, in plain words, so European public money is never confused with a national budget or a World Bank credit."""
+    eu = [f.split(": ", 1)[1] for f in fl if f.startswith("European financier")]
+    fin = f"{n.get('financing', '')} {n.get('loan_agreement', '')}".strip()
+    NOT_EU = ": not European public money"
+    if n.get("id", "").startswith("WB-"):
+        if eu:
+            return ("Shared: EU-financed World Bank trust fund (European public money) + World Bank credit (not European public money)"
+                    if re.search(r"\b(?:IDA|IBRD)\b", fin) else "European public money: EU-financed World Bank trust fund")
+        return ("World Bank credit" if re.search(r"\b(?:IDA|IBRD)\b", fin) else "World Bank (credit or non-European trust fund)") + NOT_EU
+    if eu:
+        return "European public money: " + ", ".join(dict.fromkeys(eu))
+    if not fin or re.fullmatch(r"(?i)n[ée]ant|ns/?a|-", fin):
+        return "Financier not stated" + (" (this portal publishes no financier)" if n.get("country") == "CI" else "") + ": not counted as European public money"
+    if re.search(r"(?i)budget|bn\b|\bba\b|autonome|tr[ée]sor|ressources propres|fonds propres|fadec|[ée]tat\b|national", fin):
+        other = re.search(r"(?i)\b(?:BAD|BOAD|BID|IDA|banque|don|pr[êe]t|mixte|GAVI|UNICEF|UNFPA|OMS|PNUD|FAO|PAM|OOAS|Fonds mondial|BIRD)\b", fin)
+        return "National budget" + (" + other non-European financier" if other else "") + NOT_EU
+    return f"Other financier ({fin[:60]})" + NOT_EU
+
+
 def flags(n):
     financing = f"{n['financing']} {n['loan_agreement']}"
     out = []
@@ -280,7 +300,7 @@ def flags(n):
 
 # ---------------------------------------------------------------- the run
 FIELDS = ["id", "country", "published", "awarded", "reference", "authority", "subject", "winner", "winner_nationality",
-          "financing", "loan_agreement", "amount", "currency", "check", "flags", "ocr", "pdf_url", "source_page"]
+          "paid_by", "financing", "loan_agreement", "amount", "currency", "check", "flags", "ocr", "pdf_url", "source_page"]
 IMPLAUSIBLE = 500e9   # an amount above 500 billion FCFA (about EUR 760m) for one notice is a reading error: left empty, to check by hand
 
 
@@ -319,7 +339,9 @@ def main():
                 except Exception as e:
                     n["ocr"] = f"error: {e}"[:80]
                 time.sleep(PAUSE)
-            n["flags"] = " | ".join(flags(n))
+            fl = flags(n)
+            n["flags"] = " | ".join(fl)
+            n["paid_by"] = paid_by(n, fl)
             rows[n["id"]] = {k: n.get(k, "") for k in FIELDS}
             done[n["id"]] = datetime.date.today().isoformat()
             if n["pdf_url"]:
@@ -330,7 +352,9 @@ def main():
         for r in rows.values():                      # re-check notices read earlier with the current rules
             for k in FIELDS:
                 r.setdefault(k, "")
-            r["flags"] = " | ".join(flags(r))
+            fl = flags(r)
+            r["flags"] = " | ".join(fl)
+            r["paid_by"] = paid_by(r, fl)
         with open(out_path, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
