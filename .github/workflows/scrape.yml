@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "0 6 * * 1"      # every Monday at 06:00 UTC (Benin's portal only keeps the current year: read it often)
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["scraper.py"]      # a new version of the scraper starts a run straight away
 
 permissions:
   contents: write
