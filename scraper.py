@@ -57,9 +57,49 @@ def benin_portal():
     return out
 
 
+def _cells(row_html):
+    import html as _h
+    return [_h.unescape(re.sub(r"\s+", " ", re.sub("<[^>]+>", " ", c))).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)]
+
+
+def _slug(t):
+    return re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower()).strip("-")[:40]
+
+
+def cote_divoire_portal():
+    """Côte d'Ivoire: the DGMP portal's two tables, read directly (no PDFs).
+    'Résultats des appels d'offres' gives the winner of every lot; 'Marchés approuvés' adds the amount.
+    Neither shows the source of financing, so only European winners can be flagged for this country."""
+    out = []
+    base = "https://www.marchespublics.ci"
+    page = get(f"{base}/avis_attribution", timeout=180).decode("utf-8", "replace")
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+        c = _cells(tr)
+        if len(c) < 6 or not re.match(r"\d{4}-\d{2}-\d{2}", c[5]):
+            continue
+        num, auth, subject, winner, lot, date = c[:6]
+        out.append({"id": f"CI-AO-{num}-{lot}-{_slug(winner)}", "country": "CI", "published": date, "awarded": date,
+                    "reference": f"{num} (lot {lot})", "authority": auth, "subject": subject, "winner": winner,
+                    "pdf_url": "", "source_page": f"{base}/avis_attribution"})
+    page = get(f"{base}/marche_approuve", timeout=180).decode("utf-8", "replace")
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+        c = _cells(tr)
+        if len(c) < 7 or not re.match(r"\d{4}-\d{2}-\d{2}", c[3]):
+            continue
+        num, winner, auth, date, mode, amount, subject = c[:7]
+        digits = re.sub(r"\D", "", amount)
+        out.append({"id": f"CI-M-{num}", "country": "CI", "published": date, "awarded": date,
+                    "reference": f"{num} ({mode})", "authority": auth, "subject": subject, "winner": winner,
+                    "amount": digits, "currency": "XOF" if digits else "",
+                    "pdf_url": "", "source_page": f"{base}/marche_approuve"})
+    return out
+
+
 ADAPTERS = {
     "BJ": benin_portal,
-    # "SN": senegal_portal,   # add other countries here: a function returning the same fields as benin_portal
+    "CI": cote_divoire_portal,
+    # "SN": senegal_portal,   # Senegal: its procurement portal (marchespublics.sn) was down when this was written (Nov 2026);
+    #                         # an adapter will be added once it is back online.
 }
 
 
@@ -160,9 +200,10 @@ def main():
             continue
         print(f"{cc}: {len(notices)} notices listed, {sum(1 for n in notices if n['id'] in done)} already read")
         for n in notices:
-            if n["id"] in done or new_count >= MAX_NEW_PER_RUN:
+            if n["id"] in done or (n["pdf_url"] and new_count >= MAX_NEW_PER_RUN):
                 continue
-            n.update({"winner_nationality": "", "financing": "", "loan_agreement": "", "amount": "", "currency": "", "ocr": "", "check": ""})
+            for k in ("winner_nationality", "financing", "loan_agreement", "amount", "currency", "ocr", "check"):
+                n.setdefault(k, "")
             if n["pdf_url"]:
                 try:
                     text, used_ocr = pdf_text(get(n["pdf_url"]))
@@ -182,8 +223,11 @@ def main():
             n["flags"] = " | ".join(flags(n))
             rows[n["id"]] = {k: n.get(k, "") for k in FIELDS}
             done[n["id"]] = datetime.date.today().isoformat()
-            new_count += 1
-            print(f"   read {n['id']}: {n['subject'][:60]} | financing: {n['financing'][:40]} | {n['flags'] or '-'}", flush=True)
+            if n["pdf_url"]:
+                new_count += 1
+                print(f"   read {n['id']}: {n['subject'][:60]} | financing: {n['financing'][:40]} | {n['flags'] or '-'}", flush=True)
+            elif n["flags"]:
+                print(f"   flagged {n['id']}: {n['subject'][:60]} | {n['flags']}", flush=True)
         with open(out_path, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
             w.writeheader()
