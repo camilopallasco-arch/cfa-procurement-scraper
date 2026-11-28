@@ -245,12 +245,18 @@ def _find(rx, text):
 
 
 def load_eu_trust_funds():
-    """Project numbers (P123456) of the World Bank trust funds your tracker counts as European money."""
+    """Project numbers (P123456) of the World Bank trust funds your tracker COUNTS as European money: financed only by
+    European donors. Mixed-donor funds (for example the Global Partnership for Education, also financed by non-European
+    donors) are listed in the tracker but not counted, so they are left out here too."""
     try:
         t = json.loads(get(TRACKER_DATA, 120))
-        ids = {m.group(0) for x in t.get("investments", []) if x.get("institution_id") == "wbtf"
+        counted = {a["investment_id"] for a in t.get("allocations", [])
+                   if a.get("investment_id", "").startswith("wbtf:") and (a.get("amount_attributed_eur") or 0) > 0
+                   and a.get("attribution_method") != "mixed_donor"}
+        ids = {m.group(0) for x in t.get("investments", []) if x.get("investment_id") in counted
+               and "not counted" not in (x.get("note") or "")
                for m in [re.search(r"P\d{6}", x.get("investment_id", ""))] if m}
-        print(f"{len(ids)} EU-financed World Bank trust-fund projects read from the tracker")
+        print(f"{len(ids)} World Bank trust-fund projects counted as European money in the tracker (mixed-donor funds left out)")
         return ids
     except Exception as e:
         print(f"!! could not read the tracker's trust-fund list ({e}); World Bank awards will not be matched this run")
