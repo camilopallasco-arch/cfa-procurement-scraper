@@ -26,6 +26,8 @@ jobs:
           python-version: "3.12"
       - name: Install the PDF and text-recognition tools (French)
         run: sudo apt-get update -q && sudo apt-get install -y -q tesseract-ocr tesseract-ocr-fra poppler-utils
+      - name: Install the Excel reader (EU Financial Transparency System files)
+        run: pip install openpyxl==3.1.5
       - name: Read new award notices
         run: python scraper.py
       - name: Save the results
